@@ -1,0 +1,18 @@
+# Optional Telegram-only visual end marker.
+# Merge this AFTER the base config_snippet.yaml.
+#
+# Telegram clients may render a leading-slash working directory (for example
+# /workspace) in blue as a command-like entity. This is client behavior, not
+# arbitrary color styling, so it is intentionally scoped to Telegram.
+#
+# `cwd` exposes the agent's working-directory path in each footer. Do not use
+# this overlay if that path is sensitive in your environment.
+display:
+  platforms:
+    telegram:
+      runtime_footer:
+        fields:
+          - model
+          - context_pct
+          - usage_remaining
+          - cwd

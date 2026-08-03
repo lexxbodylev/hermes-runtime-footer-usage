@@ -54,8 +54,10 @@ docker exec -it -u 0 <container> \
 
 # 3. Enable the field in Hermes config.
 #    This creates a timestamped config backup, but PyYAML rewrites formatting/comments.
+#    Add --telegram-cwd-marker to display a trailing /workspace marker only in Telegram.
 docker exec -it -u 0 <container> \
-  /opt/hermes/.venv/bin/python /tmp/hermes-runtime-footer-usage/configure.py /opt/data/config.yaml
+  /opt/hermes/.venv/bin/python /tmp/hermes-runtime-footer-usage/configure.py \
+  /opt/data/config.yaml
 ```
 
 Restart the gateway using your normal supervisor or `/restart` in Telegram, then send a short message to verify the footer.
@@ -86,6 +88,22 @@ display:
 ```
 
 Important: `fields` must be a YAML list, **not** a quoted string such as `'[model, context_pct, usage_remaining]'`.
+
+### Optional Telegram visual end marker
+
+Telegram does not offer arbitrary text colours through its Bot API. Some Telegram clients render a leading-slash working directory such as `/workspace` in blue as a command-like entity. This package supports that effect as an explicit **Telegram-only** suffix:
+
+```bash
+/opt/hermes/.venv/bin/python configure.py /opt/data/config.yaml --telegram-cwd-marker
+```
+
+Or merge [`config_telegram_cwd_marker.yaml`](config_telegram_cwd_marker.yaml) after the base snippet. It produces a Telegram footer like:
+
+```text
+gpt-5.6-terra · 47% · Usage 94% · Aug 10 · /workspace
+```
+
+This is not a colour guarantee outside Telegram, and it intentionally does **not** become the global default. The marker exposes the agent's working directory; omit it if that path is sensitive.
 
 ## Rollback
 

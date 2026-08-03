@@ -22,6 +22,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="for example /opt/data/config.yaml")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--telegram-cwd-marker",
+        action="store_true",
+        help=(
+            "append cwd only to Telegram footers; Telegram clients may render a "
+            "leading-slash path such as /workspace in blue as a command-like entity"
+        ),
+    )
     args = parser.parse_args()
     path = args.config
     if not path.is_file():
@@ -33,11 +41,23 @@ def main() -> int:
     display = loaded.setdefault("display", {})
     if not isinstance(display, dict):
         raise RuntimeError("display must be a mapping")
+    base_fields = ["model", "context_pct", "usage_remaining"]
     display["runtime_footer"] = {
         "enabled": True,
-        "fields": ["model", "context_pct", "usage_remaining"],
+        "fields": base_fields,
         "usage_refresh_seconds": 300,
     }
+    if args.telegram_cwd_marker:
+        platforms = display.setdefault("platforms", {})
+        if not isinstance(platforms, dict):
+            raise RuntimeError("display.platforms must be a mapping")
+        telegram = platforms.setdefault("telegram", {})
+        if not isinstance(telegram, dict):
+            raise RuntimeError("display.platforms.telegram must be a mapping")
+        telegram_footer = telegram.setdefault("runtime_footer", {})
+        if not isinstance(telegram_footer, dict):
+            raise RuntimeError("display.platforms.telegram.runtime_footer must be a mapping")
+        telegram_footer["fields"] = [*base_fields, "cwd"]
     rendered = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False)
     if args.dry_run:
         print("DRY RUN: config is valid; no file changed.")
