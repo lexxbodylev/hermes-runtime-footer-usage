@@ -1,0 +1,166 @@
+--- a/gateway/runtime_footer.py
++++ b/gateway/runtime_footer.py
+@@ -26,10 +26,79 @@
+ from __future__ import annotations
+ 
+ import os
++import time
+ from typing import Any, Iterable, Optional
+ 
+ _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
+ _SEP = " · "
++_DEFAULT_USAGE_CACHE_SECONDS = 300
++# Provider account limits change slowly relative to chat turns. Caching avoids
++# adding a network round trip to every completed reply while keeping the footer live.
++_USAGE_REMAINING_CACHE: dict[str, tuple[float, str]] = {}
++
++
++# hermes-runtime-footer-usage v1
++def _format_reset_date(reset_at: Any) -> str:
++    """Render a provider-supplied reset date as ``Aug 10`` in local time."""
++    if not reset_at:
++        return ""
++    try:
++        local = reset_at.astimezone()
++        return f"{local.strftime('%b')} {local.day}"
++    except Exception:
++        return ""
++
++
++def _usage_remaining_footer(provider: Optional[str], refresh_seconds: Any) -> str:
++    """Return one real account usage value plus its provider reset date.
++
++    If a provider exposes multiple windows, the window with the latest real
++    reset time is used. For Codex this normally selects the weekly allowance.
++    """
++    normalized = str(provider or "").strip().lower()
++    if not normalized:
++        return ""
++    try:
++        ttl = max(1, int(refresh_seconds))
++    except (TypeError, ValueError):
++        ttl = _DEFAULT_USAGE_CACHE_SECONDS
++
++    now = time.monotonic()
++    cached = _USAGE_REMAINING_CACHE.get(normalized)
++    if cached and now - cached[0] < ttl:
++        return cached[1]
++
++    try:
++        from agent.account_usage import fetch_account_usage
++
++        snapshot = fetch_account_usage(normalized)
++        windows = getattr(snapshot, "windows", ()) if snapshot else ()
++        candidates = []
++        for window in windows:
++            used_percent = getattr(window, "used_percent", None)
++            if used_percent is None:
++                continue
++            remaining = max(0, min(100, round(100 - float(used_percent))))
++            candidates.append((remaining, getattr(window, "reset_at", None)))
++
++        dated = [candidate for candidate in candidates if candidate[1] is not None]
++        remaining, reset_at = (
++            max(dated, key=lambda candidate: candidate[1])
++            if dated
++            else (candidates[0] if candidates else (None, None))
++        )
++        parts = [f"Usage {remaining}%"] if remaining is not None else []
++        reset_date = _format_reset_date(reset_at)
++        if reset_date:
++            parts.append(reset_date)
++        value = _SEP.join(parts)
++    except Exception:
++        # Account telemetry is optional: never block a completed response.
++        return ""
++
++    if value:
++        _USAGE_REMAINING_CACHE[normalized] = (now, value)
++    return value
+ 
+ 
+ def _home_relative_cwd(cwd: str) -> str:
+@@ -64,7 +133,11 @@
+         2. ``display.runtime_footer``
+         3. ``display.platforms.<platform_key>.runtime_footer``
+     """
+-    resolved = {"enabled": False, "fields": list(_DEFAULT_FIELDS)}
++    resolved = {
++        "enabled": False,
++        "fields": list(_DEFAULT_FIELDS),
++        "usage_refresh_seconds": _DEFAULT_USAGE_CACHE_SECONDS,
++    }
+     cfg = (user_config or {}).get("display") or {}
+ 
+     global_cfg = cfg.get("runtime_footer")
+@@ -73,6 +146,8 @@
+             resolved["enabled"] = bool(global_cfg.get("enabled"))
+         if isinstance(global_cfg.get("fields"), list) and global_cfg["fields"]:
+             resolved["fields"] = [str(f) for f in global_cfg["fields"]]
++        if "usage_refresh_seconds" in global_cfg:
++            resolved["usage_refresh_seconds"] = global_cfg["usage_refresh_seconds"]
+ 
+     if platform_key:
+         platforms = cfg.get("platforms") or {}
+@@ -84,6 +159,8 @@
+                     resolved["enabled"] = bool(plat_footer.get("enabled"))
+                 if isinstance(plat_footer.get("fields"), list) and plat_footer["fields"]:
+                     resolved["fields"] = [str(f) for f in plat_footer["fields"]]
++                if "usage_refresh_seconds" in plat_footer:
++                    resolved["usage_refresh_seconds"] = plat_footer["usage_refresh_seconds"]
+ 
+     return resolved
+ 
+@@ -94,6 +171,8 @@
+     context_tokens: int,
+     context_length: Optional[int],
+     cwd: Optional[str] = None,
++    provider: Optional[str] = None,
++    usage_refresh_seconds: int = _DEFAULT_USAGE_CACHE_SECONDS,
+     fields: Iterable[str] = _DEFAULT_FIELDS,
+ ) -> str:
+     """Render the footer line, or return "" if no fields have data.
+@@ -111,6 +190,10 @@
+             if context_length and context_length > 0 and context_tokens >= 0:
+                 pct = max(0, min(100, round((context_tokens / context_length) * 100)))
+                 parts.append(f"{pct}%")
++        elif field == "usage_remaining":
++            usage = _usage_remaining_footer(provider, usage_refresh_seconds)
++            if usage:
++                parts.append(usage)
+         elif field == "cwd":
+             rel = _home_relative_cwd(cwd or os.environ.get("TERMINAL_CWD", ""))
+             if rel:
+@@ -130,6 +213,7 @@
+     context_tokens: int,
+     context_length: Optional[int],
+     cwd: Optional[str] = None,
++    provider: Optional[str] = None,
+ ) -> str:
+     """Top-level entry point used by gateway/run.py.
+ 
+@@ -140,10 +224,14 @@
+     cfg = resolve_footer_config(user_config, platform_key)
+     if not cfg.get("enabled"):
+         return ""
++    configured_model = (user_config or {}).get("model") or {}
++    configured_provider = configured_model.get("provider") if isinstance(configured_model, dict) else None
+     return format_runtime_footer(
+         model=model,
+         context_tokens=context_tokens,
+         context_length=context_length,
+         cwd=cwd,
++        provider=provider or configured_provider,
++        usage_refresh_seconds=cfg.get("usage_refresh_seconds", _DEFAULT_USAGE_CACHE_SECONDS),
+         fields=cfg.get("fields") or _DEFAULT_FIELDS,
+     )
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -13292,6 +13292,7 @@
+                     context_tokens=agent_result.get("last_prompt_tokens", 0) or 0,
+                     context_length=agent_result.get("context_length") or None,
+                     cwd=os.environ.get("TERMINAL_CWD", ""),
++                    provider=agent_result.get("provider"),
+                 )
+             except Exception as _footer_err:
+                 logger.debug("runtime_footer build failed: %s", _footer_err)

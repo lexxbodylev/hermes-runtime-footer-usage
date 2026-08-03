@@ -1,0 +1,10 @@
+# Merge this into your Hermes config if you do not use configure.py.
+display:
+  runtime_footer:
+    enabled: true
+    fields:
+      - model
+      - context_pct
+      - usage_remaining
+    # Account API is queried at most once per provider per 300 seconds.
+    usage_refresh_seconds: 300
